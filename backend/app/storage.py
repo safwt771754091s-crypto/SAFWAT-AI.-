@@ -169,3 +169,76 @@ def get_file(file_id: str) -> dict[str, Any]:
             from fastapi import HTTPException
             raise HTTPException(status_code=404, detail="File not found")
         return dict(row)
+
+
+def _insert_agent_record(table: str, values: dict[str, Any]) -> dict[str, Any]:
+    allowed = {"tasks", "decisions", "memories"}
+    if table not in allowed:
+        raise ValueError("Unsupported record type")
+    with connection() as conn:
+        if _sqlite():
+            now = datetime.now(timezone.utc).isoformat()
+            row = {"id": str(uuid4()), **values, "created_at": now}
+            if table == "tasks":
+                row["updated_at"] = now
+                columns = ", ".join(row)
+                placeholders = ", ".join("?" for _ in row)
+                conn.execute(f"INSERT INTO tasks ({columns}) VALUES ({placeholders})", tuple(row.values()))
+            else:
+                columns = ", ".join(row)
+                placeholders = ", ".join("?" for _ in row)
+                conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(row.values()))
+            return row
+        columns = list(values)
+        placeholders = ", ".join("%s" for _ in columns)
+        names = ", ".join(columns)
+        returning = "id, " + names + ", created_at"
+        if table == "tasks":
+            returning += ", updated_at"
+        row = conn.execute(
+            f"INSERT INTO {table} ({names}) VALUES ({placeholders}) RETURNING {returning}",
+            tuple(values.values()),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("Record insert returned no row")
+        return dict(row)
+
+
+def list_agent_records(table: str, project_id: str | None = None) -> list[dict[str, Any]]:
+    if table not in {"tasks", "decisions", "memories"}:
+        raise ValueError("Unsupported record type")
+    with connection() as conn:
+        if project_id:
+            placeholder = "?" if _sqlite() else "%s"
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE project_id = {placeholder} ORDER BY created_at DESC",
+                (project_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT * FROM {table} ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def create_task(title: str, project_id: str | None, status: str, priority: int,
+                requires_approval: bool, result_summary: str | None) -> dict[str, Any]:
+    return _insert_agent_record("tasks", {
+        "project_id": project_id, "title": title, "status": status,
+        "priority": priority, "requires_approval": int(requires_approval) if _sqlite() else requires_approval,
+        "result_summary": result_summary,
+    })
+
+
+def create_decision(title: str, rationale: str, decision: str,
+                    project_id: str | None) -> dict[str, Any]:
+    return _insert_agent_record("decisions", {
+        "project_id": project_id, "title": title, "rationale": rationale, "decision": decision,
+    })
+
+
+def create_memory(memory_type: str, content: str, source: str,
+                  project_id: str | None) -> dict[str, Any]:
+    return _insert_agent_record("memories", {
+        "project_id": project_id, "memory_type": memory_type, "content": content, "source": source,
+    })
