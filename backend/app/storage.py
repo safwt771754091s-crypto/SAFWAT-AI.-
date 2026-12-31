@@ -45,3 +45,38 @@ def create_project(name: str, description: str) -> dict[str, Any]:
         if row is None:
             raise RuntimeError("Project insert returned no row")
         return dict(row)
+
+
+def register_file(file_id: str, filename: str, size_bytes: int, username: str) -> dict[str, Any]:
+    with connection() as conn:
+        row = conn.execute(
+            "INSERT INTO local_files (id, filename, size_bytes, uploaded_by) "
+            "VALUES (%s, %s, %s, %s) "
+            "RETURNING id, filename, size_bytes, uploaded_by, created_at",
+            (file_id, filename, size_bytes, username),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("File registration returned no row")
+        return dict(row)
+
+
+def list_files() -> list[dict[str, Any]]:
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT id, filename, size_bytes, uploaded_by, created_at "
+            "FROM local_files ORDER BY created_at DESC"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_file(file_id: str) -> dict[str, Any]:
+    with connection() as conn:
+        row = conn.execute(
+            "SELECT id, filename, size_bytes, uploaded_by, created_at "
+            "FROM local_files WHERE id = %s",
+            (file_id,),
+        ).fetchone()
+        if row is None:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="File not found")
+        return dict(row)
