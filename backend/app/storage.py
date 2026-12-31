@@ -57,6 +57,18 @@ def _ensure_sqlite_schema(conn: sqlite3.Connection) -> None:
       resource TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS plans (
+      id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+      goal TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
+      requires_approval INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS plan_steps (
+      id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK (position > 0), title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending', evidence TEXT, created_at TEXT NOT NULL,
+      UNIQUE(plan_id, position)
+    );
     CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_memories_project_type ON memories(project_id, memory_type);
     CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_events(created_at DESC);
@@ -332,3 +344,83 @@ def list_audit_events(limit: int = 100) -> list[dict[str, Any]]:
             (limit,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+
+def create_plan(goal: str, steps: list[str], created_by: str,
+                project_id: str | None = None) -> dict[str, Any]:
+    plan_id = str(uuid4())
+    with connection() as conn:
+        now = datetime.now(timezone.utc).isoformat() if _sqlite() else None
+        if _sqlite():
+            conn.execute(
+                "INSERT INTO plans (id, project_id, goal, status, requires_approval, created_by, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'draft', 1, ?, ?, ?)",
+                (plan_id, project_id, goal, created_by, now, now),
+            )
+            for position, title in enumerate(steps, start=1):
+                conn.execute(
+                    "INSERT INTO plan_steps (id, plan_id, position, title, status, created_at) "
+                    "VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (str(uuid4()), plan_id, position, title, now),
+                )
+        else:
+            row = conn.execute(
+                "INSERT INTO plans (project_id, goal, status, requires_approval, created_by) "
+                "VALUES (%s, %s, 'draft', true, %s) RETURNING id",
+                (project_id, goal, created_by),
+            ).fetchone()
+            plan_id = str(row["id"])
+            for position, title in enumerate(steps, start=1):
+                conn.execute(
+                    "INSERT INTO plan_steps (plan_id, position, title) VALUES (%s, %s, %s)",
+                    (plan_id, position, title),
+                )
+    return get_plan(plan_id)
+
+
+def get_plan(plan_id: str) -> dict[str, Any]:
+    with connection() as conn:
+        placeholder = "?" if _sqlite() else "%s"
+        plan = conn.execute(
+            f"SELECT * FROM plans WHERE id = {placeholder}", (plan_id,)
+        ).fetchone()
+        if plan is None:
+            raise KeyError("Plan not found")
+        steps = conn.execute(
+            f"SELECT id, position, title, status, evidence, created_at FROM plan_steps "
+            f"WHERE plan_id = {placeholder} ORDER BY position",
+            (plan_id,),
+        ).fetchall()
+        result = dict(plan)
+        result["requires_approval"] = bool(result["requires_approval"])
+        result["steps"] = [dict(step) for step in steps]
+        result["execution_enabled"] = False
+        return result
+
+
+def list_plans() -> list[dict[str, Any]]:
+    with connection() as conn:
+        rows = conn.execute("SELECT id FROM plans ORDER BY created_at DESC").fetchall()
+    return [get_plan(str(row["id"])) for row in rows]
+
+
+def approve_plan(plan_id: str) -> dict[str, Any]:
+    with connection() as conn:
+        if _sqlite():
+            row = conn.execute("SELECT id FROM plans WHERE id = ?", (plan_id,)).fetchone()
+            if row is None:
+                raise KeyError("Plan not found")
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "UPDATE plans SET status = 'approved', requires_approval = 0, updated_at = ? WHERE id = ?",
+                (now, plan_id),
+            )
+        else:
+            row = conn.execute(
+                "UPDATE plans SET status = 'approved', requires_approval = false, updated_at = now() "
+                "WHERE id = %s RETURNING id", (plan_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError("Plan not found")
+    return get_plan(plan_id)
