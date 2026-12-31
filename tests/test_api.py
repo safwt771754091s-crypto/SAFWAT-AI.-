@@ -94,3 +94,13 @@ def test_local_file_upload_and_download(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "get_file", lambda requested_id: metadata)
     downloaded = client.get(f"/api/v1/files/{file_id}/download", headers=headers)
     assert downloaded.status_code == 200 and downloaded.content == b"hello local device"
+
+
+def test_sqlite_local_storage_persists_projects_and_files(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'safwat.db'}")
+    assert storage.check_database() is True
+    project = storage.create_project("مشروع الهاتف", "بيانات محلية")
+    assert storage.list_projects()[0]["id"] == project["id"]
+    metadata = storage.register_file(str(uuid4()), "محضر.pdf", 1200, "owner")
+    assert storage.get_file(metadata["id"])["filename"] == "محضر.pdf"
+    assert storage.list_files()[0]["id"] == metadata["id"]
