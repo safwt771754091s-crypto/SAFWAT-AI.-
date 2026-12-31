@@ -111,3 +111,19 @@ def test_sqlite_local_storage_persists_projects_and_files(monkeypatch, tmp_path)
     metadata = storage.register_file(str(uuid4()), "محضر.pdf", 1200, "owner")
     assert storage.get_file(metadata["id"])["filename"] == "محضر.pdf"
     assert storage.list_files()[0]["id"] == metadata["id"]
+
+
+def test_sqlite_schema_initializes_agent_tables_and_is_idempotent(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'safwat.db'}")
+    assert storage.check_database() is True
+    with storage.connection() as conn:
+        names = {
+            row["name"] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        assert {"projects", "local_files", "tasks", "decisions", "memories", "audit_events"} <= names
+    # Opening the same database again must preserve its existing records.
+    project = storage.create_project("مشروع مستمر", "")
+    assert storage.check_database() is True
+    assert any(item["id"] == project["id"] for item in storage.list_projects())
