@@ -7,7 +7,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.app import auth, file_storage, storage
 
-app = FastAPI(title="SAFWAT AI", version="0.3.0")
+app = FastAPI(title="SAFWAT AI", version="0.4.0")
+
+
+@app.get("/", include_in_schema=False)
+def command_center() -> FileResponse:
+    return FileResponse(Path(__file__).parent / "static" / "index.html", media_type="text/html; charset=utf-8")
 
 
 class LoginRequest(BaseModel):
