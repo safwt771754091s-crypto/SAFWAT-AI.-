@@ -5,7 +5,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.app import auth, file_storage, storage
+from backend.app import auth, file_storage, storage, planner
 
 app = FastAPI(title="SAFWAT AI", version="0.5.0")
 
@@ -98,6 +98,61 @@ class TaskCreate(BaseModel):
         if not value.strip():
             raise ValueError("Task title must not be empty")
         return value.strip()
+
+
+class PlanCreate(BaseModel):
+    goal: str = Field(min_length=1, max_length=4000)
+    steps: list[str] = Field(min_length=1, max_length=50)
+    project_id: str | None = None
+
+    @field_validator("goal")
+    @classmethod
+    def normalize_goal(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Plan goal must not be empty")
+        return value.strip()
+
+    @field_validator("steps")
+    @classmethod
+    def normalize_steps(cls, value: list[str]) -> list[str]:
+        normalized = [step.strip() for step in value if step.strip()]
+        if not normalized:
+            raise ValueError("At least one non-empty plan step is required")
+        return normalized
+
+
+@app.get("/api/v1/plans", tags=["planning"])
+def get_plans(_: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    try:
+        return storage.list_plans()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Plan storage is unavailable") from exc
+
+
+@app.post("/api/v1/plans", status_code=201, tags=["planning"])
+def post_plan(payload: PlanCreate, user: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        draft = planner.build_plan(payload.goal, payload.steps)
+        plan = storage.create_plan(draft["goal"], [step["title"] for step in draft["steps"]],
+                                   user, payload.project_id)
+        storage.record_audit(user, "plan.created", f"plan:{plan['id']}", "success")
+        return plan
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Plan creation failed") from exc
+
+
+@app.post("/api/v1/plans/{plan_id}/approve", tags=["planning"])
+def post_plan_approval(plan_id: str, user: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        plan = storage.approve_plan(plan_id)
+        storage.record_audit(user, "plan.approved", f"plan:{plan_id}", "success")
+        return plan
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Plan not found") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Plan approval failed") from exc
 
 
 class DecisionCreate(BaseModel):
