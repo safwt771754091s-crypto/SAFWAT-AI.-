@@ -377,7 +377,7 @@ def create_plan(goal: str, steps: list[str], created_by: str,
                     "INSERT INTO plan_steps (plan_id, position, title) VALUES (%s, %s, %s)",
                     (plan_id, position, title),
                 )
-    return get_plan(plan_id)
+    return get_plan(str(plan_id))
 
 
 def get_plan(plan_id: str) -> dict[str, Any]:
