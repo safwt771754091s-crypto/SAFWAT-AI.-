@@ -29,7 +29,8 @@ def health() -> dict[str, str]:
 @app.get("/health/ready", tags=["system"])
 def readiness() -> dict[str, str]:
     try:
-        storage.check_database()
+        if not storage.check_database():
+            raise RuntimeError("Database readiness query failed")
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
