@@ -40,6 +40,13 @@ def test_identity_requires_token(monkeypatch):
     assert response.status_code == 200
     assert response.json()["authenticated_as"] == "owner"
 
+def test_token_accepts_username_containing_dot(monkeypatch):
+    configure(monkeypatch)
+    signed = auth.issue_token("owner.account")
+    response = client.get("/api/v1/identity", headers={"Authorization": f"Bearer {signed}"})
+    assert response.status_code == 200
+    assert response.json()["authenticated_as"] == "owner.account"
+
 def test_readiness_endpoint_checks_database(monkeypatch):
     monkeypatch.setattr(storage, "check_database", lambda: True)
     assert client.get("/health/ready").status_code == 200
