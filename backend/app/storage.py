@@ -89,6 +89,14 @@ def _sqlite() -> bool:
     return os.getenv("DATABASE_URL", "").startswith("sqlite:///")
 
 
+def _normalize_task_record(record: dict[str, Any]) -> dict[str, Any]:
+    """Return task approval flags as real booleans for every database backend."""
+    normalized = dict(record)
+    if "requires_approval" in normalized:
+        normalized["requires_approval"] = bool(normalized["requires_approval"])
+    return normalized
+
+
 def check_database() -> bool:
     with connection() as conn:
         row = conn.execute("SELECT 1 AS ready").fetchone()
@@ -188,7 +196,7 @@ def _insert_agent_record(table: str, values: dict[str, Any]) -> dict[str, Any]:
                 columns = ", ".join(row)
                 placeholders = ", ".join("?" for _ in row)
                 conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})", tuple(row.values()))
-            return row
+            return _normalize_task_record(row) if table == "tasks" else row
         columns = list(values)
         placeholders = ", ".join("%s" for _ in columns)
         names = ", ".join(columns)
@@ -201,7 +209,8 @@ def _insert_agent_record(table: str, values: dict[str, Any]) -> dict[str, Any]:
         ).fetchone()
         if row is None:
             raise RuntimeError("Record insert returned no row")
-        return dict(row)
+        result = dict(row)
+        return _normalize_task_record(result) if table == "tasks" else result
 
 
 def list_agent_records(table: str, project_id: str | None = None) -> list[dict[str, Any]]:
@@ -218,7 +227,8 @@ def list_agent_records(table: str, project_id: str | None = None) -> list[dict[s
             rows = conn.execute(
                 f"SELECT * FROM {table} ORDER BY created_at DESC"
             ).fetchall()
-        return [dict(row) for row in rows]
+        records = [dict(row) for row in rows]
+        return [_normalize_task_record(row) for row in records] if table == "tasks" else records
 
 
 def create_task(title: str, project_id: str | None, status: str, priority: int,
@@ -266,7 +276,7 @@ def update_task(task_id: str, status: str) -> dict[str, Any]:
                 "UPDATE tasks SET status = %s, updated_at = now() WHERE id = %s RETURNING *",
                 (status, task_id),
             ).fetchone()
-        return dict(updated)
+        return _normalize_task_record(dict(updated))
 
 
 def approve_task(task_id: str) -> dict[str, Any]:
@@ -280,14 +290,16 @@ def approve_task(task_id: str) -> dict[str, Any]:
                 "UPDATE tasks SET requires_approval = 0, status = 'queued', updated_at = ? WHERE id = ?",
                 (now, task_id),
             )
-            return dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+            return _normalize_task_record(dict(conn.execute(
+                "SELECT * FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()))
         row = conn.execute(
             "UPDATE tasks SET requires_approval = false, status = 'queued', updated_at = now() "
             "WHERE id = %s RETURNING *", (task_id,)
         ).fetchone()
         if row is None:
             raise KeyError("Task not found")
-        return dict(row)
+        return _normalize_task_record(dict(row))
 
 
 def record_audit(actor: str, action: str, resource: str, outcome: str,
