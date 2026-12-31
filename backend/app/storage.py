@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from psycopg.rows import dict_row
@@ -349,7 +349,7 @@ def list_audit_events(limit: int = 100) -> list[dict[str, Any]]:
 
 def create_plan(goal: str, steps: list[str], created_by: str,
                 project_id: str | None = None) -> dict[str, Any]:
-    plan_id = str(uuid4())
+    plan_id = str(uuid4()) if _sqlite() else uuid4()
     with connection() as conn:
         now = datetime.now(timezone.utc).isoformat() if _sqlite() else None
         if _sqlite():
@@ -365,12 +365,13 @@ def create_plan(goal: str, steps: list[str], created_by: str,
                     (str(uuid4()), plan_id, position, title, now),
                 )
         else:
+            postgres_project_id = UUID(project_id) if project_id else None
             row = conn.execute(
                 "INSERT INTO plans (project_id, goal, status, requires_approval, created_by) "
                 "VALUES (%s, %s, 'draft', true, %s) RETURNING id",
-                (project_id, goal, created_by),
+                (postgres_project_id, goal, created_by),
             ).fetchone()
-            plan_id = str(row["id"])
+            plan_id = row["id"]
             for position, title in enumerate(steps, start=1):
                 conn.execute(
                     "INSERT INTO plan_steps (plan_id, position, title) VALUES (%s, %s, %s)",
@@ -381,16 +382,24 @@ def create_plan(goal: str, steps: list[str], created_by: str,
 
 def get_plan(plan_id: str) -> dict[str, Any]:
     with connection() as conn:
-        placeholder = "?" if _sqlite() else "%s"
+        if _sqlite():
+            lookup_id: Any = plan_id
+            placeholder = "?"
+        else:
+            try:
+                lookup_id = UUID(plan_id)
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise KeyError("Plan not found") from exc
+            placeholder = "%s"
         plan = conn.execute(
-            f"SELECT * FROM plans WHERE id = {placeholder}", (plan_id,)
+            f"SELECT * FROM plans WHERE id = {placeholder}", (lookup_id,)
         ).fetchone()
         if plan is None:
             raise KeyError("Plan not found")
         steps = conn.execute(
             f"SELECT id, position, title, status, evidence, created_at FROM plan_steps "
             f"WHERE plan_id = {placeholder} ORDER BY position",
-            (plan_id,),
+            (lookup_id,),
         ).fetchall()
         result = dict(plan)
         result["requires_approval"] = bool(result["requires_approval"])
@@ -417,9 +426,13 @@ def approve_plan(plan_id: str) -> dict[str, Any]:
                 (now, plan_id),
             )
         else:
+            try:
+                lookup_id = UUID(plan_id)
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise KeyError("Plan not found") from exc
             row = conn.execute(
                 "UPDATE plans SET status = 'approved', requires_approval = false, updated_at = now() "
-                "WHERE id = %s RETURNING id", (plan_id,)
+                "WHERE id = %s RETURNING id", (lookup_id,)
             ).fetchone()
             if row is None:
                 raise KeyError("Plan not found")
