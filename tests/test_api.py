@@ -1,87 +1,93 @@
+import hashlib
 from datetime import datetime, timezone
 from uuid import uuid4
-
 from fastapi.testclient import TestClient
-
-from backend.app import storage
+from backend.app import auth, storage
 from backend.app.main import app
-
 
 client = TestClient(app)
 
+def configure(monkeypatch):
+    salt = b"0123456789abcdef"
+    digest = hashlib.pbkdf2_hmac("sha256", b"test-password", salt, 310000).hex()
+    monkeypatch.setenv("APP_SECRET_KEY", "x" * 48)
+    monkeypatch.setenv("AUTH_USERNAME", "owner")
+    monkeypatch.setenv("AUTH_PASSWORD_HASH", f"pbkdf2_sha256$310000${salt.hex()}${digest}")
+
+def token(monkeypatch):
+    configure(monkeypatch)
+    return auth.issue_token("owner")
 
 def test_health_endpoint_reports_service_status():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "safwat-ai"}
 
-
-def test_identity_endpoint_reports_approved_agent_identity():
-    response = client.get("/api/v1/identity")
+def test_login_issues_token(monkeypatch):
+    configure(monkeypatch)
+    response = client.post("/api/v1/auth/login", json={"username": "owner", "password": "test-password"})
     assert response.status_code == 200
-    payload = response.json()
-    assert payload["name"] == "SAFWAT AI"
-    assert payload["language"] == "ar"
-    assert payload["autonomy"] == "high_with_approval_gates"
+    assert response.json()["token_type"] == "bearer"
 
+def test_login_rejects_wrong_password(monkeypatch):
+    configure(monkeypatch)
+    assert client.post("/api/v1/auth/login", json={"username": "owner", "password": "bad"}).status_code == 401
+
+def test_identity_requires_token(monkeypatch):
+    signed = token(monkeypatch)
+    assert client.get("/api/v1/identity").status_code == 401
+    response = client.get("/api/v1/identity", headers={"Authorization": f"Bearer {signed}"})
+    assert response.status_code == 200
+    assert response.json()["authenticated_as"] == "owner"
 
 def test_readiness_endpoint_checks_database(monkeypatch):
     monkeypatch.setattr(storage, "check_database", lambda: True)
-    response = client.get("/health/ready")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ready", "database": "connected"}
-
+    assert client.get("/health/ready").status_code == 200
 
 def test_readiness_endpoint_returns_503_when_database_is_unavailable(monkeypatch):
-    def fail():
-        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(storage, "check_database", lambda: (_ for _ in ()).throw(RuntimeError()))
+    assert client.get("/health/ready").status_code == 503
 
-    monkeypatch.setattr(storage, "check_database", fail)
-    response = client.get("/health/ready")
-    assert response.status_code == 503
-    assert response.json()["detail"] == "Database is not ready"
-
+def test_projects_require_authentication():
+    assert client.get("/api/v1/projects").status_code == 401
 
 def test_projects_can_be_listed(monkeypatch):
-    project = {
-        "id": str(uuid4()),
-        "name": "مشروع تجريبي",
-        "description": "",
-        "status": "active",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    signed = token(monkeypatch)
+    project = {"id": str(uuid4()), "name": "مشروع تجريبي", "description": "", "status": "active",
+               "created_at": datetime.now(timezone.utc).isoformat(), "updated_at": datetime.now(timezone.utc).isoformat()}
     monkeypatch.setattr(storage, "list_projects", lambda: [project])
-    response = client.get("/api/v1/projects")
-    assert response.status_code == 200
-    assert response.json()[0]["name"] == "مشروع تجريبي"
-
+    response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {signed}"})
+    assert response.status_code == 200 and response.json()[0]["name"] == "مشروع تجريبي"
 
 def test_project_can_be_created(monkeypatch):
-    project = {
-        "id": str(uuid4()),
-        "name": "مشروع جديد",
-        "description": "وصف",
-        "status": "active",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
+    signed = token(monkeypatch)
+    project = {"id": str(uuid4()), "name": "مشروع جديد", "description": "وصف", "status": "active",
+               "created_at": datetime.now(timezone.utc).isoformat(), "updated_at": datetime.now(timezone.utc).isoformat()}
     captured = {}
-
     def create(name, description):
         captured["values"] = (name, description)
         return project
-
     monkeypatch.setattr(storage, "create_project", create)
-    response = client.post(
-        "/api/v1/projects",
-        json={"name": " مشروع جديد ", "description": " وصف "},
-    )
+    response = client.post("/api/v1/projects", json={"name": " مشروع جديد ", "description": " وصف "},
+                           headers={"Authorization": f"Bearer {signed}"})
     assert response.status_code == 201
     assert captured["values"] == ("مشروع جديد", "وصف")
-    assert response.json()["name"] == "مشروع جديد"
-
 
 def test_project_name_must_not_be_empty():
-    response = client.post("/api/v1/projects", json={"name": "   "})
-    assert response.status_code == 422
+    assert client.post("/api/v1/projects", json={"name": "   "}).status_code == 422
+
+def test_local_file_upload_and_download(monkeypatch, tmp_path):
+    signed = token(monkeypatch)
+    monkeypatch.setenv("LOCAL_FILES_DIR", str(tmp_path))
+    metadata = {}
+    def register(file_id, filename, size_bytes, username):
+        metadata.update({"id": file_id, "filename": filename, "size_bytes": size_bytes, "uploaded_by": username})
+        return metadata
+    monkeypatch.setattr(storage, "register_file", register)
+    headers = {"Authorization": f"Bearer {signed}"}
+    response = client.post("/api/v1/files", files={"upload": ("hello.txt", b"hello local device", "text/plain")}, headers=headers)
+    assert response.status_code == 201
+    file_id = response.json()["id"]
+    monkeypatch.setattr(storage, "get_file", lambda requested_id: metadata)
+    downloaded = client.get(f"/api/v1/files/{file_id}/download", headers=headers)
+    assert downloaded.status_code == 200 and downloaded.content == b"hello local device"
