@@ -1,7 +1,7 @@
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.app import storage
 
@@ -11,6 +11,14 @@ app = FastAPI(title="SAFWAT AI", version="0.2.0")
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     description: str = Field(default="", max_length=4000)
+
+    @field_validator("name")
+    @classmethod
+    def name_must_contain_non_whitespace(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Project name must not be empty")
+        return normalized
 
 
 @app.get("/health", tags=["system"])
