@@ -24,6 +24,13 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-safwat}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-safwat_ai}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:?Set APP_SECRET_KEY in .env}
+      AUTH_USERNAME: ${AUTH_USERNAME:-owner}
+      AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:?Set AUTH_PASSWORD_HASH in .env}
+      LOCAL_FILES_DIR: /data/files
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-26214400}
+    volumes:
+      - ./data/files:/data/files
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
