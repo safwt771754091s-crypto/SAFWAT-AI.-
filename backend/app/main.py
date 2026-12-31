@@ -1,11 +1,18 @@
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.app import storage
+from backend.app import auth, file_storage, storage
 
-app = FastAPI(title="SAFWAT AI", version="0.2.0")
+app = FastAPI(title="SAFWAT AI", version="0.3.0")
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=1024)
 
 
 class ProjectCreate(BaseModel):
@@ -32,43 +39,68 @@ def readiness() -> dict[str, str]:
         if not storage.check_database():
             raise RuntimeError("Database readiness query failed")
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database is not ready",
-        ) from exc
+        raise HTTPException(status_code=503, detail="Database is not ready") from exc
     return {"status": "ready", "database": "connected"}
 
 
+@app.post("/api/v1/auth/login", tags=["auth"])
+def login(payload: LoginRequest) -> dict[str, str | int]:
+    import os
+    expected_user = os.getenv("AUTH_USERNAME", "owner")
+    if payload.username != expected_user or not auth.password_matches(payload.password):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    return {"access_token": auth.issue_token(payload.username), "token_type": "bearer", "expires_in": auth.TOKEN_TTL_SECONDS}
+
+
 @app.get("/api/v1/identity", tags=["agent"])
-def identity() -> dict[str, object]:
+def identity(user: str = Depends(auth.require_user)) -> dict[str, object]:
     return {
-        "name": "SAFWAT AI",
-        "language": "ar",
-        "mode": "standalone",
-        "autonomy": "high_with_approval_gates",
-        "operating_cycle": [
-            "understand", "inspect", "analyze", "decide", "execute", "verify", "document"
-        ],
+        "name": "SAFWAT AI", "language": "ar", "mode": "standalone",
+        "autonomy": "high_with_approval_gates", "authenticated_as": user,
+        "operating_cycle": ["understand", "inspect", "analyze", "decide", "execute", "verify", "document"],
     }
 
 
 @app.get("/api/v1/projects", tags=["projects"])
-def get_projects() -> list[dict[str, Any]]:
+def get_projects(_: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
     try:
         return storage.list_projects()
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Project storage is unavailable",
-        ) from exc
+        raise HTTPException(status_code=503, detail="Project storage is unavailable") from exc
 
 
-@app.post("/api/v1/projects", status_code=status.HTTP_201_CREATED, tags=["projects"])
-def post_project(project: ProjectCreate) -> dict[str, Any]:
+@app.post("/api/v1/projects", status_code=201, tags=["projects"])
+def post_project(project: ProjectCreate, _: str = Depends(auth.require_user)) -> dict[str, Any]:
     try:
-        return storage.create_project(project.name.strip(), project.description.strip())
+        return storage.create_project(project.name, project.description.strip())
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Project storage is unavailable",
-        ) from exc
+        raise HTTPException(status_code=503, detail="Project storage is unavailable") from exc
+
+
+@app.post("/api/v1/files", status_code=201, tags=["files"])
+async def upload_file(
+    upload: UploadFile = File(...), user: str = Depends(auth.require_user)
+) -> dict[str, Any]:
+    saved = await file_storage.save_upload(upload)
+    try:
+        return storage.register_file(
+            saved["id"], saved["filename"], saved["size_bytes"], user
+        )
+    except Exception as exc:
+        file_storage.file_path(saved["id"]).unlink(missing_ok=True)
+        raise HTTPException(status_code=503, detail="File metadata storage is unavailable") from exc
+
+
+@app.get("/api/v1/files", tags=["files"])
+def get_files(_: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    try:
+        return storage.list_files()
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="File metadata storage is unavailable") from exc
+
+
+@app.get("/api/v1/files/{file_id}/download", tags=["files"])
+def download_file(file_id: str, _: str = Depends(auth.require_user)) -> FileResponse:
+    metadata = storage.get_file(file_id)
+    path = file_storage.file_path(file_id)
+    return FileResponse(path, filename=metadata["filename"], media_type="application/octet-stream")
