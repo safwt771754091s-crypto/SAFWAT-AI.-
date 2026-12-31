@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from backend.app import auth, file_storage, storage
 
-app = FastAPI(title="SAFWAT AI", version="0.4.0")
+app = FastAPI(title="SAFWAT AI", version="0.5.0")
 
 
 @app.get("/", include_in_schema=False)
@@ -80,6 +80,89 @@ def post_project(project: ProjectCreate, _: str = Depends(auth.require_user)) ->
         return storage.create_project(project.name, project.description.strip())
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Project storage is unavailable") from exc
+
+
+
+
+class TaskCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    project_id: str | None = None
+    status: str = Field(default="queued", pattern="^(queued|in_progress|blocked|completed|cancelled)$")
+    priority: int = Field(default=3, ge=1, le=5)
+    requires_approval: bool = False
+    result_summary: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("title")
+    @classmethod
+    def task_title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Task title must not be empty")
+        return value.strip()
+
+
+class DecisionCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    rationale: str = Field(min_length=1, max_length=8000)
+    decision: str = Field(min_length=1, max_length=8000)
+    project_id: str | None = None
+
+
+class MemoryCreate(BaseModel):
+    memory_type: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=12000)
+    source: str = Field(default="user_or_agent", max_length=120)
+    project_id: str | None = None
+
+
+@app.get("/api/v1/tasks", tags=["tasks"])
+def get_tasks(project_id: str | None = None, _: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    try:
+        return storage.list_agent_records("tasks", project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Task storage is unavailable") from exc
+
+
+@app.post("/api/v1/tasks", status_code=201, tags=["tasks"])
+def post_task(payload: TaskCreate, _: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        return storage.create_task(payload.title, payload.project_id, payload.status, payload.priority,
+                                   payload.requires_approval, payload.result_summary)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Task storage is unavailable") from exc
+
+
+@app.get("/api/v1/decisions", tags=["decisions"])
+def get_decisions(project_id: str | None = None, _: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    try:
+        return storage.list_agent_records("decisions", project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Decision storage is unavailable") from exc
+
+
+@app.post("/api/v1/decisions", status_code=201, tags=["decisions"])
+def post_decision(payload: DecisionCreate, _: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        return storage.create_decision(payload.title.strip(), payload.rationale.strip(),
+                                       payload.decision.strip(), payload.project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Decision storage is unavailable") from exc
+
+
+@app.get("/api/v1/memories", tags=["memory"])
+def get_memories(project_id: str | None = None, _: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    try:
+        return storage.list_agent_records("memories", project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Memory storage is unavailable") from exc
+
+
+@app.post("/api/v1/memories", status_code=201, tags=["memory"])
+def post_memory(payload: MemoryCreate, _: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        return storage.create_memory(payload.memory_type.strip(), payload.content.strip(),
+                                     payload.source.strip(), payload.project_id)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Memory storage is unavailable") from exc
 
 
 @app.post("/api/v1/files", status_code=201, tags=["files"])
