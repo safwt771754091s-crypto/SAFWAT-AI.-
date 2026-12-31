@@ -127,3 +127,34 @@ def test_sqlite_schema_initializes_agent_tables_and_is_idempotent(monkeypatch, t
     project = storage.create_project("مشروع مستمر", "")
     assert storage.check_database() is True
     assert any(item["id"] == project["id"] for item in storage.list_projects())
+
+
+def test_local_agent_records_can_be_created_and_listed(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'agent.db'}")
+    project = storage.create_project("مشروع الوكيل", "")
+    task = storage.create_task("تحليل المتطلبات", project["id"], "queued", 2, True, None)
+    decision = storage.create_decision("اعتماد التشغيل المحلي", "حماية البيانات", "اعتماد SQLite", project["id"])
+    memory = storage.create_memory("preference", "اللغة العربية", "user", project["id"])
+    assert storage.list_agent_records("tasks", project["id"])[0]["id"] == task["id"]
+    assert storage.list_agent_records("decisions", project["id"])[0]["id"] == decision["id"]
+    assert storage.list_agent_records("memories", project["id"])[0]["id"] == memory["id"]
+
+
+def test_agent_record_api_requires_auth_and_persists(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'api-agent.db'}")
+    signed = token(monkeypatch)
+    headers = {"Authorization": f"Bearer {signed}"}
+    assert client.get("/api/v1/tasks").status_code == 401
+    created = client.post("/api/v1/tasks", json={"title": "اختبار الوكيل", "priority": 1}, headers=headers)
+    assert created.status_code == 201
+    assert created.json()["title"] == "اختبار الوكيل"
+    assert client.get("/api/v1/tasks", headers=headers).json()[0]["id"] == created.json()["id"]
+    decision = client.post("/api/v1/decisions", json={
+        "title": "قرار", "rationale": "سبب", "decision": "تنفيذ"
+    }, headers=headers)
+    assert decision.status_code == 201
+    memory = client.post("/api/v1/memories", json={
+        "memory_type": "preference", "content": "محلي أولاً"
+    }, headers=headers)
+    assert memory.status_code == 201
+    assert client.get("/api/v1/memories", headers=headers).json()[0]["content"] == "محلي أولاً"
