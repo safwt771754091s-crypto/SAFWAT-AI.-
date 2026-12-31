@@ -1,11 +1,33 @@
-from fastapi import FastAPI
+from typing import Any
 
-app = FastAPI(title="SAFWAT AI", version="0.1.0")
+from fastapi import FastAPI, HTTPException, status
+from pydantic import BaseModel, Field
+
+from backend.app import storage
+
+app = FastAPI(title="SAFWAT AI", version="0.2.0")
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    description: str = Field(default="", max_length=4000)
 
 
 @app.get("/health", tags=["system"])
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "safwat-ai"}
+
+
+@app.get("/health/ready", tags=["system"])
+def readiness() -> dict[str, str]:
+    try:
+        storage.check_database()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not ready",
+        ) from exc
+    return {"status": "ready", "database": "connected"}
 
 
 @app.get("/api/v1/identity", tags=["agent"])
@@ -15,5 +37,29 @@ def identity() -> dict[str, object]:
         "language": "ar",
         "mode": "standalone",
         "autonomy": "high_with_approval_gates",
-        "operating_cycle": ["understand", "inspect", "analyze", "decide", "execute", "verify", "document"],
+        "operating_cycle": [
+            "understand", "inspect", "analyze", "decide", "execute", "verify", "document"
+        ],
     }
+
+
+@app.get("/api/v1/projects", tags=["projects"])
+def get_projects() -> list[dict[str, Any]]:
+    try:
+        return storage.list_projects()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Project storage is unavailable",
+        ) from exc
+
+
+@app.post("/api/v1/projects", status_code=status.HTTP_201_CREATED, tags=["projects"])
+def post_project(project: ProjectCreate) -> dict[str, Any]:
+    try:
+        return storage.create_project(project.name.strip(), project.description.strip())
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Project storage is unavailable",
+        ) from exc
