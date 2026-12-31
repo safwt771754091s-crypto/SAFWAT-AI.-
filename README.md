@@ -1,18 +1,33 @@
 # SAFWAT AI
 
-Standalone Arabic-first autonomous AI agent foundation.
+مساعد ذكاء اصطناعي مستقل بواجهة عربية، مع تشغيل محلي وحفظ البيانات على جهاز المستخدم.
 
-## Vision
-A single orchestrator with persistent project memory, disciplined planning, safe tool execution, verification, and an Arabic-first command center.
+## الحالة الحالية
 
-## Operating cycle
-Understand -> Inspect -> Analyze -> Decide -> Execute -> Verify -> Document.
+- واجهة قيادة عربية عند المسار الرئيسي `/`.
+- تسجيل دخول محمي برمز جلسة.
+- إنشاء المشاريع وعرضها.
+- رفع الملفات وتنزيلها من مساحة التخزين المحلية.
+- SQLite للتشغيل على Android/Termux دون Docker أو خادم PostgreSQL.
+- PostgreSQL + pgvector كخيار خادمي لاحقاً.
 
-## Current status
-Foundation repository initialized. The first milestone establishes architecture, operating constitution, API skeleton, database schema, and safety boundaries. This is not yet a deployed or fully autonomous agent.
+هذه نسخة تأسيسية قيد التطوير وليست بعدُ وكيلاً مستقلاً مكتمل القدرات؛ لم يُربط محرك النماذج أو منظومة تنفيذ الأدوات حتى الآن.
 
-## Safety boundaries
-Read-only inspection and workspace-scoped changes may be automated. Production deployment, destructive actions, external data transmission, credential changes, and financial commitments require explicit approval.
+## تشغيل Android محلياً
 
-## Planned stack
-FastAPI, PostgreSQL + pgvector, provider-neutral model gateway, isolated execution workspaces, and a responsive Arabic-first web interface.
+اتبع الخطوات التفصيلية في [دليل التشغيل المحلي](docs/LOCAL_RUNTIME.md). افتح بعد التشغيل:
+
+`http://127.0.0.1:8000`
+
+قاعدة البيانات والملفات تبقى في المسارات المحلية المحددة في إعدادات Termux. لا تضع كلمات المرور أو مفاتيح السر في Git.
+
+## الاختبار
+
+```bash
+python -m pip install -r backend/requirements.txt
+python -m pytest
+```
+
+## حدود الأمان
+
+تسجيل الدخول مطلوب لواجهات المشاريع والملفات. عمليات النشر الإنتاجي والحذف والإجراءات الحساسة ونقل البيانات خارج الجهاز تتطلب موافقة صريحة. لا توجد حالياً خدمة سحابية مفروضة على الملفات المحلية.
