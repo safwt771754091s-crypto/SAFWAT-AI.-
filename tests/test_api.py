@@ -73,8 +73,11 @@ def test_project_can_be_created(monkeypatch):
     assert response.status_code == 201
     assert captured["values"] == ("مشروع جديد", "وصف")
 
-def test_project_name_must_not_be_empty():
-    assert client.post("/api/v1/projects", json={"name": "   "}).status_code == 422
+def test_project_name_must_not_be_empty(monkeypatch):
+    signed = token(monkeypatch)
+    response = client.post("/api/v1/projects", json={"name": "   "},
+                           headers={"Authorization": f"Bearer {signed}"})
+    assert response.status_code == 422
 
 def test_local_file_upload_and_download(monkeypatch, tmp_path):
     signed = token(monkeypatch)
