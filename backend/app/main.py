@@ -125,10 +125,58 @@ def get_tasks(project_id: str | None = None, _: str = Depends(auth.require_user)
 @app.post("/api/v1/tasks", status_code=201, tags=["tasks"])
 def post_task(payload: TaskCreate, _: str = Depends(auth.require_user)) -> dict[str, Any]:
     try:
-        return storage.create_task(payload.title, payload.project_id, payload.status, payload.priority,
+        task_status = "blocked" if payload.requires_approval else payload.status
+        task = storage.create_task(payload.title, payload.project_id, task_status, payload.priority,
                                    payload.requires_approval, payload.result_summary)
+        storage.record_audit(_, "task.created", f"task:{task['id']}", "success",
+                             '{"requires_approval":' + str(payload.requires_approval).lower() + '}')
+        return task
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Task storage is unavailable") from exc
+
+
+
+class TaskStatusUpdate(BaseModel):
+    status: str = Field(pattern="^(queued|in_progress|blocked|completed|cancelled)$")
+
+
+@app.patch("/api/v1/tasks/{task_id}", tags=["tasks"])
+def patch_task(task_id: str, payload: TaskStatusUpdate,
+               user: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        task = storage.update_task(task_id, payload.status)
+        storage.record_audit(user, "task.status_changed", f"task:{task_id}", "success",
+                             '{"status":"' + payload.status + '"}')
+        return task
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Task not found") from exc
+    except PermissionError as exc:
+        storage.record_audit(user, "task.status_change_denied", f"task:{task_id}", "denied")
+        raise HTTPException(status_code=403, detail="Task approval is required before execution") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Task storage is unavailable") from exc
+
+
+@app.post("/api/v1/tasks/{task_id}/approve", tags=["tasks"])
+def post_task_approval(task_id: str, user: str = Depends(auth.require_user)) -> dict[str, Any]:
+    try:
+        task = storage.approve_task(task_id)
+        storage.record_audit(user, "task.approved", f"task:{task_id}", "success")
+        return task
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Task not found") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Task approval failed") from exc
+
+
+@app.get("/api/v1/audit", tags=["audit"])
+def get_audit(limit: int = 50, user: str = Depends(auth.require_user)) -> list[dict[str, Any]]:
+    if limit < 1 or limit > 200:
+        raise HTTPException(status_code=422, detail="Limit must be between 1 and 200")
+    try:
+        return storage.list_audit_events(limit)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Audit log is unavailable") from exc
 
 
 @app.get("/api/v1/decisions", tags=["decisions"])
