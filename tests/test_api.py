@@ -195,3 +195,39 @@ def test_task_update_rejects_missing_task(monkeypatch, tmp_path):
     response = client.patch("/api/v1/tasks/not-found", json={"status": "completed"},
                             headers={"Authorization": f"Bearer {signed}"})
     assert response.status_code == 404
+
+
+def test_plan_creation_requires_auth_and_approval(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'plans.db'}")
+    assert client.get("/api/v1/plans").status_code == 401
+    signed = token(monkeypatch)
+    headers = {"Authorization": f"Bearer {signed}"}
+
+    created = client.post("/api/v1/plans", json={
+        "goal": "تجهيز بيئة محلية",
+        "steps": ["فحص المتطلبات", "إعداد البيئة", "التحقق"]
+    }, headers=headers)
+    assert created.status_code == 201
+    plan = created.json()
+    assert plan["status"] == "draft"
+    assert plan["requires_approval"] is True
+    assert plan["execution_enabled"] is False
+    assert [step["position"] for step in plan["steps"]] == [1, 2, 3]
+
+    approved = client.post(f"/api/v1/plans/{plan['id']}/approve", headers=headers)
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["requires_approval"] is False
+    assert approved.json()["execution_enabled"] is False
+    assert client.get("/api/v1/plans", headers=headers).json()[0]["id"] == plan["id"]
+
+
+def test_plan_rejects_blank_steps_and_unknown_approval(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'invalid-plans.db'}")
+    signed = token(monkeypatch)
+    headers = {"Authorization": f"Bearer {signed}"}
+    invalid = client.post("/api/v1/plans", json={
+        "goal": "هدف", "steps": [" ", ""]
+    }, headers=headers)
+    assert invalid.status_code == 422
+    assert client.post("/api/v1/plans/not-found/approve", headers=headers).status_code == 404
