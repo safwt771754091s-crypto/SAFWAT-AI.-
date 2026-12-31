@@ -158,3 +158,40 @@ def test_agent_record_api_requires_auth_and_persists(monkeypatch, tmp_path):
     }, headers=headers)
     assert memory.status_code == 201
     assert client.get("/api/v1/memories", headers=headers).json()[0]["content"] == "محلي أولاً"
+
+
+
+def test_task_requires_explicit_approval_and_records_audit(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'approval.db'}")
+    signed = token(monkeypatch)
+    headers = {"Authorization": f"Bearer {signed}"}
+    created = client.post("/api/v1/tasks", json={
+        "title": "مهمة حساسة", "requires_approval": True
+    }, headers=headers)
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+    assert created.json()["status"] == "blocked"
+    assert created.json()["requires_approval"] is True
+
+    denied = client.patch(f"/api/v1/tasks/{task_id}", json={"status": "in_progress"}, headers=headers)
+    assert denied.status_code == 403
+    assert client.get("/api/v1/audit", headers=headers).json()[0]["action"] == "task.status_change_denied"
+
+    approved = client.post(f"/api/v1/tasks/{task_id}/approve", headers=headers)
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "queued"
+    assert approved.json()["requires_approval"] is False
+
+    started = client.patch(f"/api/v1/tasks/{task_id}", json={"status": "in_progress"}, headers=headers)
+    assert started.status_code == 200
+    assert started.json()["status"] == "in_progress"
+    events = client.get("/api/v1/audit", headers=headers).json()
+    assert any(event["action"] == "task.approved" for event in events)
+
+
+def test_task_update_rejects_missing_task(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'missing-task.db'}")
+    signed = token(monkeypatch)
+    response = client.patch("/api/v1/tasks/not-found", json={"status": "completed"},
+                            headers={"Authorization": f"Bearer {signed}"})
+    assert response.status_code == 404
