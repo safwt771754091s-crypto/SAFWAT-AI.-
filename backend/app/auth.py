@@ -37,9 +37,11 @@ def require_user(credentials: HTTPAuthorizationCredentials | None = Depends(bear
         raise unauthorized
     try:
         raw = base64.urlsafe_b64decode(credentials.credentials + "=" * (-len(credentials.credentials) % 4))
-        payload, separator, signature = raw.partition(b".")
-        if not separator or len(signature) != hashlib.sha256().digest_size:
+        signature_size = hashlib.sha256().digest_size
+        if len(raw) <= signature_size + 1 or raw[-signature_size - 1] != ord("."):
             raise unauthorized
+        payload = raw[: -signature_size - 1]
+        signature = raw[-signature_size:]
         expected = hmac.new(_secret(), payload, hashlib.sha256).digest()
         if not hmac.compare_digest(signature, expected):
             raise unauthorized
