@@ -242,3 +242,81 @@ def create_memory(memory_type: str, content: str, source: str,
     return _insert_agent_record("memories", {
         "project_id": project_id, "memory_type": memory_type, "content": content, "source": source,
     })
+
+def update_task(task_id: str, status: str) -> dict[str, Any]:
+    with connection() as conn:
+        if _sqlite():
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError("Task not found")
+            if bool(row["requires_approval"]) and status == "in_progress":
+                raise PermissionError("Task approval is required before execution")
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?", (status, now, task_id))
+            updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM tasks WHERE id = %s", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError("Task not found")
+            if row["requires_approval"] and status == "in_progress":
+                raise PermissionError("Task approval is required before execution")
+            updated = conn.execute(
+                "UPDATE tasks SET status = %s, updated_at = now() WHERE id = %s RETURNING *",
+                (status, task_id),
+            ).fetchone()
+        return dict(updated)
+
+
+def approve_task(task_id: str) -> dict[str, Any]:
+    with connection() as conn:
+        if _sqlite():
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise KeyError("Task not found")
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "UPDATE tasks SET requires_approval = 0, status = 'queued', updated_at = ? WHERE id = ?",
+                (now, task_id),
+            )
+            return dict(conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+        row = conn.execute(
+            "UPDATE tasks SET requires_approval = false, status = 'queued', updated_at = now() "
+            "WHERE id = %s RETURNING *", (task_id,)
+        ).fetchone()
+        if row is None:
+            raise KeyError("Task not found")
+        return dict(row)
+
+
+def record_audit(actor: str, action: str, resource: str, outcome: str,
+                 details: str = "{}") -> dict[str, Any]:
+    with connection() as conn:
+        if _sqlite():
+            row = {"id": str(uuid4()), "actor": actor, "action": action,
+                   "resource": resource, "outcome": outcome, "details": details,
+                   "created_at": datetime.now(timezone.utc).isoformat()}
+            conn.execute(
+                "INSERT INTO audit_events (id, actor, action, resource, outcome, details, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", tuple(row.values())
+            )
+            return row
+        row = conn.execute(
+            "INSERT INTO audit_events (actor, action, resource, outcome, details) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb) RETURNING id, actor, action, resource, outcome, details, created_at",
+            (actor, action, resource, outcome, details),
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("Audit insert returned no row")
+        return dict(row)
+
+
+def list_audit_events(limit: int = 100) -> list[dict[str, Any]]:
+    with connection() as conn:
+        rows = conn.execute(
+            "SELECT id, actor, action, resource, outcome, details, created_at "
+            "FROM audit_events ORDER BY created_at DESC LIMIT " + ("?" if _sqlite() else "%s"),
+            (limit,),
+        ).fetchall()
+        return [dict(row) for row in rows]
