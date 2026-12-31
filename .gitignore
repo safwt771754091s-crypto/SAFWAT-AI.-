@@ -1,4 +1,4 @@
- .env
+.env
 .env.*
 !.env.example
 __pycache__/
@@ -7,5 +7,9 @@ __pycache__/
 node_modules/
 .next/
 dist/
+data/
+*.db
+*.sqlite
+*.sqlite3
 *.py[cod]
 *.log
