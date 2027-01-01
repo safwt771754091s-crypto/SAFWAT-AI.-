@@ -7,8 +7,12 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-import psycopg
-from psycopg.rows import dict_row
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:  # PostgreSQL driver is optional for local SQLite runtime.
+    psycopg = None
+    dict_row = None
 
 
 def _database_dsn() -> str:
@@ -93,6 +97,11 @@ def connection() -> Iterator[Any]:
         finally:
             conn.close()
         return
+    if psycopg is None or dict_row is None:
+        raise RuntimeError(
+            "PostgreSQL DATABASE_URL requires the optional psycopg driver; "
+            "use a sqlite:/// DATABASE_URL for the local Android runtime."
+        )
     with psycopg.connect(_database_dsn(), row_factory=dict_row) as conn:
         yield conn
 
@@ -436,4 +445,60 @@ def approve_plan(plan_id: str) -> dict[str, Any]:
             ).fetchone()
             if row is None:
                 raise KeyError("Plan not found")
+    return get_plan(plan_id)
+
+
+def complete_plan_step(plan_id: str, step_id: str, evidence: str) -> dict[str, Any]:
+    """Persist one verified step; only approved plans may advance."""
+    with connection() as conn:
+        if _sqlite():
+            plan = conn.execute("SELECT status, requires_approval FROM plans WHERE id = ?", (plan_id,)).fetchone()
+            if plan is None:
+                raise KeyError("Plan not found")
+            if bool(plan["requires_approval"]) or plan["status"] not in {"approved", "in_progress"}:
+                raise PermissionError("Plan approval is required")
+            step = conn.execute(
+                "SELECT status FROM plan_steps WHERE id = ? AND plan_id = ?", (step_id, plan_id)
+            ).fetchone()
+            if step is None:
+                raise KeyError("Plan step not found")
+            if step["status"] != "pending":
+                raise ValueError("Plan step is not pending")
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                "UPDATE plan_steps SET status = 'completed', evidence = ? WHERE id = ? AND plan_id = ? AND status = 'pending'",
+                (evidence, step_id, plan_id),
+            )
+            pending = conn.execute(
+                "SELECT COUNT(*) AS count FROM plan_steps WHERE plan_id = ? AND status != 'completed'", (plan_id,)
+            ).fetchone()["count"]
+            conn.execute(
+                "UPDATE plans SET status = ?, updated_at = ? WHERE id = ?",
+                ("completed" if pending == 0 else "in_progress", now, plan_id),
+            )
+        else:
+            lookup_id = UUID(plan_id)
+            plan = conn.execute("SELECT status, requires_approval FROM plans WHERE id = %s", (lookup_id,)).fetchone()
+            if plan is None:
+                raise KeyError("Plan not found")
+            if plan["requires_approval"] or plan["status"] not in {"approved", "in_progress"}:
+                raise PermissionError("Plan approval is required")
+            step = conn.execute(
+                "SELECT status FROM plan_steps WHERE id = %s AND plan_id = %s", (UUID(step_id), lookup_id)
+            ).fetchone()
+            if step is None:
+                raise KeyError("Plan step not found")
+            if step["status"] != "pending":
+                raise ValueError("Plan step is not pending")
+            conn.execute(
+                "UPDATE plan_steps SET status = 'completed', evidence = %s WHERE id = %s AND plan_id = %s AND status = 'pending'",
+                (evidence, UUID(step_id), lookup_id),
+            )
+            pending = conn.execute(
+                "SELECT COUNT(*) AS count FROM plan_steps WHERE plan_id = %s AND status != 'completed'", (lookup_id,)
+            ).fetchone()["count"]
+            conn.execute(
+                "UPDATE plans SET status = %s, updated_at = now() WHERE id = %s",
+                ("completed" if pending == 0 else "in_progress", lookup_id),
+            )
     return get_plan(plan_id)

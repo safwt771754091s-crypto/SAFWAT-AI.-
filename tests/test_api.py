@@ -231,3 +231,51 @@ def test_plan_rejects_blank_steps_and_unknown_approval(monkeypatch, tmp_path):
     }, headers=headers)
     assert invalid.status_code == 422
     assert client.post("/api/v1/plans/not-found/approve", headers=headers).status_code == 404
+
+
+def test_plan_execution_requires_approval_and_runs_one_safe_step(monkeypatch, tmp_path):
+    from backend.app import agent_tools
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'plan-run.db'}")
+    headers = {"Authorization": f"Bearer {token(monkeypatch)}"}
+    created = client.post("/api/v1/plans", json={
+        "goal": "فحص الجهاز", "steps": ["system.info", "repository.status"]
+    }, headers=headers)
+    assert created.status_code == 201
+    plan = created.json()
+    calls = []
+    monkeypatch.setattr(agent_tools, "run_tool", lambda name, args: calls.append((name, args)) or {"ok": True})
+    blocked = client.post(f"/api/v1/plans/{plan['id']}/execute-next", headers=headers)
+    assert blocked.status_code == 409
+    assert calls == []
+    approved = client.post(f"/api/v1/plans/{plan['id']}/approve", headers=headers)
+    assert approved.status_code == 200
+    first = client.post(f"/api/v1/plans/{plan['id']}/execute-next", headers=headers)
+    assert first.status_code == 200
+    assert first.json()["executed"] is True
+    assert first.json()["tool"] == "system.info"
+    assert first.json()["plan"]["status"] == "in_progress"
+    assert first.json()["plan"]["steps"][0]["status"] == "completed"
+    assert len(calls) == 1
+    second = client.post(f"/api/v1/plans/{plan['id']}/execute-next", headers=headers)
+    assert second.status_code == 200
+    assert second.json()["tool"] == "repository.status"
+    assert second.json()["plan"]["status"] == "completed"
+    assert len(calls) == 2
+    finished = client.post(f"/api/v1/plans/{plan['id']}/execute-next", headers=headers)
+    assert finished.status_code == 200
+    assert finished.json()["executed"] is False
+    assert len(calls) == 2
+
+
+def test_plan_execution_blocks_unsupported_step(monkeypatch, tmp_path):
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'plan-unsafe.db'}")
+    headers = {"Authorization": f"Bearer {token(monkeypatch)}"}
+    created = client.post("/api/v1/plans", json={
+        "goal": "تعديل ملف", "steps": ["احذف الملفات القديمة"]
+    }, headers=headers)
+    plan = created.json()
+    client.post(f"/api/v1/plans/{plan['id']}/approve", headers=headers)
+    response = client.post(f"/api/v1/plans/{plan['id']}/execute-next", headers=headers)
+    assert response.status_code == 409
+    current = client.get("/api/v1/plans", headers=headers).json()[0]
+    assert current["steps"][0]["status"] == "pending"

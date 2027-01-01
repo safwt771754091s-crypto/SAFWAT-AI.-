@@ -4,7 +4,7 @@
 - [x] Repository foundation, FastAPI health endpoint, and automated Python CI
 - [x] Local SQLite persistence and optional PostgreSQL schema
 - [x] Local file storage and authentication foundation
-- [ ] Verify runtime on the user's Android/Termux device
+- [x] Verify runtime on the user's Android/Termux device (health, readiness, owner login, local SQLite)
 
 ## M1 Identity and memory
 - [x] Authentication and project/task/decision/memory persistence
@@ -15,8 +15,16 @@
 - [x] Deterministic, reviewable plan creation and persistence
 - [x] Plan approval API and Arabic command-center UI
 - [x] Plan approval remains separate from execution
-- [ ] Provider-neutral model gateway and model-driven planning
-- [ ] Typed tool registry, checkpoints, and resumable state
+- [x] Provider-neutral llama.cpp gateway, authenticated local chat/status/start/stop API
+- [x] One-tool-per-turn local agent runtime with an allow-listed tool registry
+- [x] Typed allow-listed tool registry for isolated workspace files, Git status, tests, and system diagnostics
+- [ ] Checkpoints, resumable state, and richer multi-step execution
+
+## M2.1 Workspace inspection and safe repair proposals
+- [x] Read-only Python, JSON, and JavaScript syntax audits with path and resource limits
+- [x] Workspace edit proposals with source hashes, bounded diffs, owner approval, backups, and post-apply validation
+- [x] Local-model repair proposal path with JSON mode and approval gate
+- [ ] Reliable model-generated repairs demonstrated across representative real files
 
 ## M3 Safe execution
 - [ ] Isolated workspace runner
