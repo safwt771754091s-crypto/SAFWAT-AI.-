@@ -23,3 +23,5 @@ jobs:
         run: python -m pip install -r backend/requirements.txt
       - name: Run tests
         run: python -m pytest
+      - name: Build backend container image
+        run: docker build -t safwat-ai-ci ./backend

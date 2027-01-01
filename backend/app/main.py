@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Any
 
@@ -5,7 +6,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 
-from backend.app import auth, file_storage, storage, planner
+from backend.app import auth, file_storage, storage, planner, model_gateway, agent_runtime, agent_tools
 
 app = FastAPI(title="SAFWAT AI", version="0.5.0")
 
@@ -141,6 +142,47 @@ def post_plan(payload: PlanCreate, user: str = Depends(auth.require_user)) -> di
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Plan creation failed") from exc
+
+
+@app.post("/api/v1/plans/{plan_id}/execute-next", tags=["planning"])
+def execute_next_plan_step(plan_id: str, user: str = Depends(auth.require_user)) -> dict[str, Any]:
+    """Execute exactly one explicitly named, read-only registered tool."""
+    safe_steps = {
+        "system.info": ("system.info", {}),
+        "معلومات الجهاز": ("system.info", {}),
+        "repository.status": ("repository.status", {}),
+        "حالة المستودع": ("repository.status", {}),
+        "files.list": ("files.list", {}),
+        "قائمة الملفات": ("files.list", {}),
+        "workspace.list": ("workspace.list", {}),
+        "قائمة مساحة العمل": ("workspace.list", {}),
+    }
+    try:
+        plan = storage.get_plan(plan_id)
+        pending = next((step for step in plan["steps"] if step["status"] == "pending"), None)
+        if pending is None:
+            return {"plan": plan, "executed": False, "message": "لا توجد خطوة معلقة."}
+        if plan["requires_approval"] or plan["status"] not in {"approved", "in_progress"}:
+            raise HTTPException(status_code=409, detail="Plan requires approval before execution")
+        action = safe_steps.get(pending["title"].strip().lower())
+        if action is None:
+            storage.record_audit(user, "plan.step.blocked", f"plan:{plan_id}/step:{pending['id']}", "approval_required")
+            raise HTTPException(status_code=409, detail="This step is not an approved read-only action; it remains pending for explicit handling")
+        tool_name, arguments = action
+        result = agent_tools.run_tool(tool_name, arguments)
+        evidence = json.dumps({"tool": tool_name, "result": result}, ensure_ascii=False, default=str)
+        updated = storage.complete_plan_step(plan_id, str(pending["id"]), evidence)
+        storage.record_audit(user, "plan.step.executed", f"plan:{plan_id}/step:{pending['id']}", "success",
+                             json.dumps({"tool": tool_name}, ensure_ascii=False))
+        return {"plan": updated, "executed": True, "step": pending["title"],
+                "tool": tool_name, "result": result}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Plan or plan step not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail="Plan approval is required") from exc
+    except (ValueError, OSError, TimeoutError) as exc:
+        storage.record_audit(user, "plan.step.failed", f"plan:{plan_id}", "failed")
+        raise HTTPException(status_code=502, detail="Plan step execution failed") from exc
 
 
 @app.post("/api/v1/plans/{plan_id}/approve", tags=["planning"])
@@ -295,3 +337,110 @@ def download_file(file_id: str, _: str = Depends(auth.require_user)) -> FileResp
     metadata = storage.get_file(file_id)
     path = file_storage.file_path(file_id)
     return FileResponse(path, filename=metadata["filename"], media_type="application/octet-stream")
+
+
+class AgentChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=6000)
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=8)
+
+    @field_validator("message")
+    @classmethod
+    def normalize_agent_message(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("Message must not be empty")
+        return normalized
+
+
+@app.get("/api/v1/agent/status", tags=["agent"])
+def agent_status(_: str = Depends(auth.require_user)) -> dict[str, object]:
+    status_data = model_gateway.model_status()
+    status_data["execution_tools_enabled"] = True
+    status_data["tool_execution_mode"] = "allowlist_one_tool_per_turn"
+    status_data["mode"] = "local_model_with_guarded_tools"
+    return status_data
+
+
+@app.post("/api/v1/agent/chat", tags=["agent"])
+def agent_chat(payload: AgentChatRequest, _: str = Depends(auth.require_user)) -> dict[str, str]:
+    try:
+        return model_gateway.chat(payload.message, payload.history)
+    except model_gateway.ModelUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/agent/start", tags=["agent"])
+def agent_start_model(_: str = Depends(auth.require_user)) -> dict[str, object]:
+    try:
+        return model_gateway.start_model()
+    except model_gateway.ModelUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/agent/stop", tags=["agent"])
+def agent_stop_model(_: str = Depends(auth.require_user)) -> dict[str, object]:
+    try:
+        return model_gateway.stop_model()
+    except model_gateway.ModelUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/agent/tools", tags=["agent"])
+def agent_tools_list(_: str = Depends(auth.require_user)) -> list[dict[str, object]]:
+    return agent_tools.TOOL_DESCRIPTIONS
+
+
+class AgentWriteApproval(BaseModel):
+    tool: str = Field(min_length=1, max_length=80)
+    arguments: dict[str, Any]
+
+
+@app.post("/api/v1/agent/approve-write", tags=["agent"])
+def agent_approve_write(payload: AgentWriteApproval, user: str = Depends(auth.require_user)) -> dict[str, object]:
+    """Execute only the fixed workspace.create operation after an explicit owner action."""
+    if payload.tool != "workspace.write":
+        raise HTTPException(status_code=400, detail="Only workspace.write can be approved here")
+    try:
+        result = agent_tools.run_tool("workspace.write", payload.arguments)
+        storage.record_audit(user, "agent.tool.approved_and_executed", "workspace.write", "success")
+        return {"kind": "tool_result", "tool": "workspace.write", "result": result,
+                "approval": "explicit_owner_confirmation"}
+    except (ValueError, OSError) as exc:
+        storage.record_audit(user, "agent.tool.approved_failed", "workspace.write", "failed")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+class AgentEditApproval(BaseModel):
+    proposal_id: str = Field(min_length=36, max_length=36)
+
+
+@app.post("/api/v1/agent/approve-edit", tags=["agent"])
+def agent_approve_edit(payload: AgentEditApproval, user: str = Depends(auth.require_user)) -> dict[str, object]:
+    """Apply a staged workspace edit after the owner explicitly approves it."""
+    try:
+        result = agent_tools.approve_workspace_edit(payload.proposal_id)
+        storage.record_audit(user, "agent.workspace_edit.approved_and_applied",
+                             str(result.get("path")), "success",
+                             json.dumps({"proposal_id": payload.proposal_id,
+                                         "backup": result.get("backup")}, ensure_ascii=False))
+        return {"kind": "edit_applied", "approval": "explicit_owner_confirmation",
+                "result": result}
+    except (ValueError, OSError) as exc:
+        storage.record_audit(user, "agent.workspace_edit.approval_failed",
+                             payload.proposal_id, "failed")
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/agent/execute", tags=["agent"])
+def agent_execute(payload: AgentChatRequest, user: str = Depends(auth.require_user)) -> dict[str, object]:
+    try:
+        result = agent_runtime.execute(payload.message, payload.history)
+        if result.get("kind") == "tool_result":
+            storage.record_audit(user, "agent.tool.executed", str(result.get("tool")), "success")
+        elif result.get("kind") == "tool_error":
+            storage.record_audit(user, "agent.tool.failed", str(result.get("tool")), "failed")
+        return result
+    except model_gateway.ModelUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
